@@ -1,3 +1,6 @@
+> [!NOTE]
+> This is BGPworks’ fork of [skia-canvas](https://github.com/samizdatco/skia-canvas) 4.0.1. It adds [`FontLibrary.unuse()`](docs/api/font-library.md#unuse) and [`FontLibrary.purge()`](docs/api/font-library.md#purge) so a long-running server can free fonts it no longer needs. Everything else is unchanged. It isn’t published to npm: each [release](https://github.com/bgpworks/skia-canvas/releases) includes tarballs for Linux (glibc, x64 & arm64) and macOS (arm64), and installing the `skia-canvas-<version>.tgz` one pulls in the right binary.
+
 <a href="https://skia-canvas.org">
 
 <picture>

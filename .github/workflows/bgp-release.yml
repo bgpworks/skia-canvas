@@ -1,0 +1,190 @@
+name: Release npm tarballs
+on:
+  push:
+    tags: ['v*-bgp.*']
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: 1.96.0
+  RUST_SKIA_COMMIT: b7f043e0b1e2a850e702245de811f01df1f6b0ff # 0.153.3
+
+jobs:
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-latest, skia: 5dc92ea9be488fce56c2d33ed3bb93b5c5ab6c74e6d2c0295c7bde8096bedde5 }
+          - { arch: arm64, runner: ubuntu-24.04-arm, skia: 5662dc4c7a1b0ddf95ba42a8b3f951a8ce354df03e4d5be3de40112afbf5d69b }
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/samizdatco/skia-canvas-glibc:2026.09@sha256:ff7c626f0ccd2390cbb45c5d9b2e9aca395b1004d48e154c908aa07c0895f577
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: skia-canvas
+
+    - name: Install rust
+      run: |
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+    # `matrix.skia` is the layer digest of upstream's glibc-<arch>-<skia version>-<hash of containers/> image
+    - name: Download upstream's compiled Skia
+      env:
+        CACHE: samizdatco/skia-canvas-cache
+        SHA256: ${{ matrix.skia }}
+      run: |
+        TOKEN=$(curl -fsSL "https://ghcr.io/token?scope=repository:$CACHE:pull" | node -p 'JSON.parse(fs.readFileSync(0)).token')
+        mkdir -p /tmp/skia-binaries
+        curl -fsSL -H "Authorization: Bearer $TOKEN" -o /tmp/skia-binaries/skia.tar.gz "https://ghcr.io/v2/$CACHE/blobs/sha256:$SHA256"
+        echo "$SHA256  /tmp/skia-binaries/skia.tar.gz" | sha256sum -c
+
+    - name: Checkout rust-skia and apply static deps patch
+      run: |
+        git clone --depth 1 --branch "$(make -sC skia-canvas skia-version)" https://github.com/rust-skia/rust-skia.git
+        test "$(git -C rust-skia rev-parse HEAD)" = "$RUST_SKIA_COMMIT"
+        patch -d rust-skia -p1 -F10 < skia-canvas/containers/use-static-fontconfig.patch
+
+    - name: Build module & run tests
+      env:
+        FORCE_SKIA_BINARIES_DOWNLOAD: 1
+        SKIA_BINARIES_URL: file:///tmp/skia-binaries/skia.tar.gz
+      run: |
+        make -sC skia-canvas with-local-skia
+        cd skia-canvas && make optimized && npm test
+
+    - name: Pack platform package
+      working-directory: skia-canvas
+      run: |
+        node lib/prebuild.mjs packages --local
+        npm pack ./assets/npm/*/
+
+    - name: Upload tarball
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: linux-${{ matrix.arch }}
+        path: skia-canvas/*.tgz
+        if-no-files-found: error
+
+  mac:
+    runs-on: macos-15
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Use Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+
+    - name: Use Rust
+      run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+
+    - name: Build module & run tests
+      env:
+        MACOSX_DEPLOYMENT_TARGET: 10.14
+      run: make optimized && npm test
+
+    - name: Pack platform package
+      run: |
+        node lib/prebuild.mjs packages --local
+        npm pack ./assets/npm/*/
+
+    - name: Upload tarball
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: darwin-arm64
+        path: '*.tgz'
+        if-no-files-found: error
+
+  # the main package, with optionalDependencies pointing at the platform tarballs in the same release
+  main:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Pack main package
+      env:
+        BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ github.ref_name }}
+      run: |
+        VERSION=$(node -p 'require("./package.json").version')
+        if [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
+          echo "::error::tag $GITHUB_REF_NAME doesn't match package.json version $VERSION"; exit 1
+        fi
+        for triplet in linux-x64-glibc linux-arm64-glibc darwin-arm64; do
+          npm pkg set "optionalDependencies[@skia-canvas/$triplet]=$BASE_URL/skia-canvas-$triplet-$VERSION.tgz"
+        done
+        npm pack
+
+    - name: Upload tarball
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: main
+        path: '*.tgz'
+        if-no-files-found: error
+
+  verify:
+    needs: [linux, mac, main]
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, container: 'node:24-slim' }
+          - { runner: ubuntu-24.04-arm, container: 'node:24-slim' }
+          - { runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Use Node.js
+      if: ${{ !matrix.container }}
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+
+    - name: Collect tarballs
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        path: dist
+        merge-multiple: true
+
+    - name: Install & render
+      run: node .github/verify-tarballs.mjs dist
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - name: Collect tarballs
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        path: dist
+        merge-multiple: true
+
+    # fails if the release exists: lockfiles pin the tarballs' hashes, so they must never be replaced
+    - name: Publish release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: gh release create "$GITHUB_REF_NAME" dist/*.tgz --verify-tag --title "$GITHUB_REF_NAME" --notes ""
+
+    - name: Check the public URLs
+      run: |
+        npm init -y > /dev/null
+        npm install "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/skia-canvas-${GITHUB_REF_NAME#v}.tgz"
+        node -e 'require("skia-canvas")'
