@@ -292,6 +292,16 @@ impl FontLibrary{
     }).collect()
   }
 
+  // unregister every font with the given name (its alias, or else its family name)
+  fn remove_family(&mut self, family:&str) -> bool{
+    let removed:Vec<_> = self.fonts.extract_if(.., |(font, alias)|
+      alias.as_deref().map_or_else(|| font.family_name() == family, |alias| alias == family)
+    ).collect();
+    for (font, _) in &removed{ self.sources.remove(&font.unique_id()); }
+    if !removed.is_empty(){ self.invalidate(); }
+    !removed.is_empty()
+  }
+
   fn invalidate(&mut self){
     // the font collection and memo caches always need to be invalidated in tandem
     self.collection = None;
@@ -649,6 +659,27 @@ pub fn reset(mut cx: FunctionContext) -> JsResult<JsUndefined> {
     lib.sources.clear();
     lib.invalidate();
   });
+  purge_typefaces();
 
+  Ok(cx.undefined())
+}
+
+// skia's global strike & harfbuzz-face caches each hold a reference to every typeface they've seen (and
+// don't count the font data toward their size limits), so unregistered fonts leak until they're emptied
+fn purge_typefaces(){
+  skia_safe::graphics::purge_font_cache();
+  skia_safe::Shaper::purge_harf_buzz_cache();
+  crate::mem::glibc::mark_reclaimable(4 * 1024 * 1024); // enough to schedule a trim at the next idle period
+}
+
+pub fn removeFamily(mut cx: FunctionContext) -> JsResult<JsBoolean> {
+  let family = string_arg(&mut cx, 1, "familyName")?;
+  let removed = FontLibrary::with_shared(|lib| lib.remove_family(&family));
+  if removed{ purge_typefaces(); }
+  Ok(cx.boolean(removed))
+}
+
+pub fn purge(mut cx: FunctionContext) -> JsResult<JsUndefined> {
+  purge_typefaces();
   Ok(cx.undefined())
 }

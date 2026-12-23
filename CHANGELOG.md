@@ -1,6 +1,16 @@
 # Changelog
 
-<!--## 🥚 ⟩ [Unreleased]-->
+## 🥚 ⟩ [Unreleased]
+
+### New Features
+- [`FontLibrary.unuse()`][FontLibrary.unuse] removes a single family that had been added with `use()` and releases the memory held by its fonts (once any canvases that drew with them have been reset, disposed, or garbage collected). Contexts already set to use the family will draw subsequent text with a fallback font.
+- [`FontLibrary.purge()`][FontLibrary.purge] empties the glyph and shaping caches
+
+### Bugfixes
+- [`FontLibrary.reset()`][FontLibrary.reset] now frees the fonts it uninstalls rather than leaving them referenced by Skia’s caches
+
+[FontLibrary.purge]: /docs/api/font-library.md#purge
+[FontLibrary.unuse]: /docs/api/font-library.md#unuse
 
 ## 📦 ⟩ [v4.0.1] ⟩ Nov 14, 2026
 

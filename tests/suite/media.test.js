@@ -11,6 +11,7 @@ const path = require('path'),
       fs = require('fs'),
       http = require('http'),
       zlib = require('zlib'),
+      {execFileSync} = require('node:child_process'),
       {assert} = require('../runner/assert'),
       {describe, test, before, after, beforeEach, afterEach} = require('node:test'),
       {pathToFileURL, fileURLToPath} = require('url'),
@@ -1936,6 +1937,113 @@ describe("FontLibrary", ()=>{
       {replaces:vf, replacedBy:undefined}
     ])
     assert.deepEqual(FontLibrary.family("Mixed").weights, [400])
+  })
+
+  test("can remove fonts", ()=>{
+    let paint = font => {
+      ctx.clearRect(0, 0, WIDTH, HEIGHT)
+      ctx.font = font
+      ctx.fillText('Wavy Text', 16, 128)
+      return Buffer.from(ctx.getImageData(0, 0, WIDTH, HEIGHT).data)
+    }
+
+    let fallback = paint('64px Ephemeral')
+    FontLibrary.use("Ephemeral", [findFont("Monoton-Regular.woff"), findFont("AmstelvarAlpha-VF.ttf")])
+    FontLibrary.use("Keeper", [findFont("Oswald-Medium.ttf")])
+    let ephemeral = paint('64px Ephemeral'),
+        keeper = paint('64px Keeper')
+    assert.notDeepEqual(ephemeral, fallback)
+    assert.notDeepEqual(keeper, fallback)
+
+    // removes every face in the family & reports whether there was anything to remove
+    assert.equal(FontLibrary.unuse("Ephemeral"), true)
+    assert.equal(FontLibrary.unuse("Ephemeral"), false)
+    assert.equal(FontLibrary.unuse("_n_o_n_e_s_u_c_h_"), false)
+    assert(!FontLibrary.has("Ephemeral"))
+
+    // a context that was already using the name falls back as well
+    FontLibrary.use("Reused", [findFont("Oswald-Medium.ttf")])
+    ctx.font = '64px Reused'
+    FontLibrary.unuse("Reused")
+    ctx.clearRect(0, 0, WIDTH, HEIGHT)
+    ctx.fillText('Wavy Text', 16, 128)
+    assert.deepEqual(Buffer.from(ctx.getImageData(0, 0, WIDTH, HEIGHT).data), fallback)
+
+    // the name now draws with the fallback face while other registered fonts are unaffected
+    assert.deepEqual(paint('64px Ephemeral'), fallback)
+    assert(FontLibrary.has("Keeper"))
+    assert.deepEqual(paint('64px Keeper'), keeper)
+
+    // the name can be reused for a different file
+    FontLibrary.use("Ephemeral", [findFont("Oswald-Medium.ttf")])
+    assert.deepEqual(paint('64px Ephemeral'), keeper)
+
+    // fonts registered without an alias are removed by their real name
+    FontLibrary.use(findFont("Monoton-Regular.woff"))
+    assert(!FontLibrary.unuse("Monoton-Regular.woff"))
+    assert(FontLibrary.unuse("Monoton"))
+    assert(!FontLibrary.has("Monoton"))
+  })
+
+  test("can remove fonts used by pending drawing", async ()=>{
+    let render = async whileEncoding => {
+      let canvas = new Canvas(WIDTH, HEIGHT),
+          ctx = canvas.getContext("2d")
+      FontLibrary.use("Ephemeral", [findFont("Monoton-Regular.woff")])
+      ctx.font = '64px Ephemeral'
+      ctx.fillText('Wavy Text', 16, 128)
+      let pending = canvas.toBuffer("png")
+      whileEncoding()
+      return await pending
+    }
+
+    let expected = await render(() => {})
+    assert.deepEqual(await render(() => FontLibrary.unuse("Ephemeral")), expected)
+    assert.deepEqual(await render(() => FontLibrary.purge()), expected)
+  })
+
+  test("can release the memory held by removed fonts", ()=>{
+    // use a child process so its RSS only reflects these fonts, each padded to a size that dwarfs
+    // everything else: 60 × 8 MB if they're retained vs. roughly one at a time if they're not
+    const child = `
+      const fs = require('fs'), os = require('os'), path = require('path'),
+            {Canvas, FontLibrary} = require('./lib'),
+            dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skia-canvas-unuse-')),
+            file = path.join(dir, 'padded.ttf'),
+            canvas = new Canvas(200, 50),
+            ctx = canvas.getContext('2d'),
+            render = name => {
+              FontLibrary.use(name, [file])
+              ctx.font = '20px ' + name
+              ctx.fillText('Wavy Text', 10, 30)
+              canvas.toBufferSync('png')
+              ctx.reset()
+              if (!FontLibrary.unuse(name)) throw Error('not removed: ' + name)
+            }
+      canvas.gpu = false // the gpu renderer has font caches of its own
+      try{
+        fs.writeFileSync(file, Buffer.concat([fs.readFileSync(${JSON.stringify(findFont("Oswald-Medium.ttf"))}), Buffer.alloc(8 << 20, 1)]))
+        for (let i = 0; i < 5; i++) render('Warmup' + i)
+        let before = process.memoryUsage.rss()
+        for (let i = 0; i < 60; i++) render('Padded' + i)
+        console.log((process.memoryUsage.rss() - before) / (1 << 20))
+      }finally{
+        fs.rmSync(dir, {recursive:true})
+      }
+    `
+    let growth = parseFloat(execFileSync(process.execPath, ['-e', child], {encoding:'utf8'}))
+    assert(growth < 240, `RSS grew by ${growth.toFixed()} MB`)
+  })
+
+  test("can purge caches", ()=>{
+    useTestFace()
+    ctx.font = '64px TestFace'
+    let {width} = ctx.measureText('Wavy Text')
+    assert.equal(FontLibrary.purge(), undefined)
+
+    // only cached data is dropped, not the registered fonts
+    assert(FontLibrary.has("TestFace"))
+    assert.equal(ctx.measureText('Wavy Text').width, width)
   })
 
   test("can render woff2 fonts", ()=>{

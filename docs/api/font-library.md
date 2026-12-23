@@ -8,7 +8,9 @@ description: Inspect your system fonts or load new ones
 | Installed Fonts           | Loading New Fonts | Typeface Details  |
 | --                        | --                | --                  |
 | [**families**](#families) | [use()](#use)     | [family()](#family) |
-| [has()](#has)             | [reset()](#reset) |                     |
+| [has()](#has)             | [unuse()](#unuse) |                     |
+|                           | [purge()](#purge) |                     |
+|                           | [reset()](#reset) |                     |
 
 
 
@@ -81,9 +83,22 @@ FontLibrary.has(familyName)
 
 Returns `true` if the family is installed on the system or has been added via `FontLibrary.use()`.
 
+### `purge()`
+
+Empties the glyph and shaping caches, freeing the memory held by any fonts that are no longer registered. Removing fonts with [`unuse()`](#unuse) or [`reset()`](#reset) does this automatically, but a font that was still being drawn or exported at the time can end up back in the caches. Calling `purge()` once that work has completed will release it.
+
 ### `reset()`
 
 Uninstalls any dynamically loaded fonts that had been added via `FontLibrary.use()`.
+
+### `unuse()`
+```js returns="boolean"
+FontLibrary.unuse(familyName)
+```
+
+Uninstalls the fonts that were added to the named family via `FontLibrary.use()` and releases the memory they were using. The name should be the alias you provided when calling `use()` or, if you didn’t supply one, the family name from the font’s metadata. Returns `true` if any fonts were removed or `false` if there were none with that name. System fonts are never affected.
+
+Any canvas that has drawn with one of the fonts will keep it in memory until you call the context’s [`reset()`][context_reset] or the canvas’s [`dispose()`][canvas_dispose] method (or the canvas is garbage collected), so do that before calling `unuse()`. The GPU renderer also has caches of its own that `unuse()` doesn’t empty; set the canvas’s [`gpu`][canvas_gpu] property to `false` if you’ll be cycling through many fonts. Contexts whose `font` was already set to the removed family will use a fallback font for any text they draw afterward.
 
 ### `use()`
 ```js returns="{family, weight, style, width, variable, variations, instances, features, file, replaces, replacedBy}[]"
@@ -217,6 +232,9 @@ Only one font can be added to the library for each unique combination of family 
 ```
 
 <!-- references_begin -->
+[canvas_dispose]: canvas.md#dispose
+[canvas_gpu]: canvas.md#gpu
+[context_reset]: https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/reset
 [fontinstance]: context.md#fontinstance
 [fontvariations]: context.md#fontvariationsettings
 [fontfeatures]: context.md#fontfeaturesettings

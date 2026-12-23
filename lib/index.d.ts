@@ -1149,6 +1149,14 @@ interface FontLibrary {
     families: Record<string, readonly string[] | string>
   ): Record<string, Font[]>
 
+  /**
+   * Unregisters a family added via {@link use} and releases the memory held by its fonts (once any canvases
+   * that drew with them have been reset, disposed, or garbage collected). Contexts whose `font` was already
+   * set to the family will use a fallback for subsequent text.
+   */
+  unuse(familyName: string): boolean
+  /** Empties the glyph & shaping caches (freeing any fonts that are no longer registered) */
+  purge(): void
   reset(): void
 }
 

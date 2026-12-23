@@ -136,6 +136,8 @@ fn main(mut cx: ModuleContext) -> NeonResult<()> {
   cx.export_function("FontLibrary_family", font_library::family)?;
   cx.export_function("FontLibrary_addFamily", font_library::addFamily)?;
   cx.export_function("FontLibrary_reset", font_library::reset)?;
+  cx.export_function("FontLibrary_removeFamily", font_library::removeFamily)?;
+  cx.export_function("FontLibrary_purge", font_library::purge)?;
 
   // -- Canvas ------------------------------------------------------------------------------------
 
